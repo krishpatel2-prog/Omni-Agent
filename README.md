@@ -13,6 +13,13 @@ An autonomous AI agent that ingests high-level natural language instructions, de
 - **Memory:** Mem0 (semantic) + pgvector (episodic)
 - **Observability:** Langfuse
 
+
+
+https://github.com/user-attachments/assets/b91e8a21-37d0-40c9-bf19-db40250807a6
+
+
+
+
 ## 📁 Project Structure
 
 ```
