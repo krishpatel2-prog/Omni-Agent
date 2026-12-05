@@ -49,7 +49,7 @@ export default function ChatMessage({ message, onSelectOption }: { message: Mess
     <motion.div 
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      className="flex items-start gap-4 max-w-[85%]"
+      className="flex items-start gap-3 max-w-[95%]"
     >
       <div className="w-8 h-8 rounded-full bg-primary/20 border border-primary/30 flex items-center justify-center shrink-0">
         <span className="material-symbols-outlined text-primary text-sm">smart_toy</span>
