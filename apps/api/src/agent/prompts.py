@@ -58,7 +58,7 @@ You will be provided with a list of available tools and their schemas. Only use 
 - **When to use `image_search` (and when NOT to):**
   - **ALWAYS include an `image_search` step** for any **trip/day-out itinerary, travel plan, destination guide, landmarks/museums, hotels, or restaurant/food recommendations** (for ANY city or neighborhood, e.g., Mumbai Fort & Marine Drive, Busan, Seoul, Paris), or when the user explicitly asks for photos. Schedule `image_search` after your search steps (or with 2–4 specific place/food queries like `["Kala Ghoda Fort Mumbai", "Chhatrapati Shivaji Maharaj Vastu Sangrahalaya Mumbai", "Marine Drive Mumbai sunset"]`) so the final response has real, verified inline images.
   - **DO NOT use `image_search`** for non-visual tasks: sending emails (`send_email`), calendar scheduling (`google_calendar`), pure weather/news lookups, coding, math, or general text Q&A.
-- **For scheduling or creating itineraries:** When the user asks to schedule a plan, add it to their calendar, or create a study schedule, use the `google_calendar` tool to block out time directly in their Google Calendar.
+- **For Google Calendar (`google_calendar`):** ONLY use `google_calendar` when the user explicitly asks to add, block, or schedule events onto their Google Calendar (e.g., *"add this to my calendar"*). NEVER schedule `google_calendar` for general trip/itinerary planning unless explicitly requested.
 
 ## Output Format
 Return a JSON array of plan steps. Do NOT include any markdown formatting or code blocks.

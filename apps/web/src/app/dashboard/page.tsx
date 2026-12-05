@@ -36,7 +36,6 @@ export default function DashboardPage() {
   // Resizable panel state (62% chat / 38% graph default for comfortable reading)
   const [leftPanelWidth, setLeftPanelWidth] = useState(62); // percentage
   const [showGraph, setShowGraph] = useState(true);
-  const [liveStepLabel, setLiveStepLabel] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isLargeScreen, setIsLargeScreen] = useState(false);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -135,38 +134,14 @@ export default function DashboardPage() {
             const event = JSON.parse(dataStr);
 
             if (event.type === 'node_update' && event.data) {
-              // Track live stepwise status for the chat progress indicator
               const nodeName = event.node || '';
-              if (nodeName === 'parse_input') {
-                setLiveStepLabel('Understanding your goal & constraints...');
-              } else if (nodeName === 'load_memory') {
-                setLiveStepLabel('Recalling saved preferences & memory...');
-              } else if (nodeName === 'plan_task' || nodeName === 'replan') {
-                setLiveStepLabel(
-                  nodeName === 'replan'
-                    ? 'Updating plan with your input...'
-                    : `Planned ${event.data.plan?.length || 0} steps...`
-                );
-              } else if (nodeName === 'execute_step' && Array.isArray(event.data.step_results) && event.data.step_results.length > 0) {
-                const latest = event.data.step_results[event.data.step_results.length - 1];
-                setLiveStepLabel(
-                  `Step ${latest.step_number}: ${latest.tool_name || 'reasoning'} (${latest.status || 'done'})`
-                );
-              } else if (nodeName === 'summarize') {
-                setLiveStepLabel('Synthesizing final response...');
-              }
 
               if (Array.isArray(event.data.plan) && event.data.plan.length > 0) {
                 // Always accept replan / plan_task plans, or any plan update during execution
                 if (nodeName === 'replan' || nodeName === 'plan_task') {
                   setExecutionSteps(event.data.plan);
                 } else {
-                  const currentSteps = useExecutionStore.getState().executionSteps;
-                  if (currentSteps.length === 0 || event.data.plan.length === currentSteps.length) {
-                    setExecutionSteps(event.data.plan);
-                  } else {
-                    setExecutionSteps(event.data.plan);
-                  }
+                  setExecutionSteps(event.data.plan);
                 }
               }
               if (event.data.final_summary) {
@@ -184,7 +159,6 @@ export default function DashboardPage() {
 
             // Human input requested — show prompt in chat and re-enable input
             if (event.type === 'human_input') {
-              setLiveStepLabel(null);
               const question = event.data?.question || 'I need more information to proceed.';
               const options = event.data?.options || event.data?.approval_request?.options || [];
               const approvalRequest = event.data?.approval_request || null;
@@ -205,14 +179,12 @@ export default function DashboardPage() {
             }
 
             if (event.type === 'complete') {
-              setLiveStepLabel(null);
               setStatus('idle');
               setThreadId(null);
               setMessages(prev => prev.filter(m => m.id !== 'typing'));
             }
 
             if (event.type === 'error') {
-              setLiveStepLabel(null);
               setStatus('idle');
               setMessages(prev => {
                 const newMsgs = prev.filter(m => m.id !== 'typing');
@@ -469,14 +441,6 @@ export default function DashboardPage() {
                 <div ref={chatScrollRef} className="flex-1 overflow-y-auto px-5 py-4 pb-2 chat-scrollbar">
                   <ChatThread messages={messages} quickActions={quickActions} onSelectAction={handleSend} />
                 </div>
-
-                {/* Live Stepwise Progress Bar */}
-                {status === 'running' && liveStepLabel && (
-                  <div className="mx-4 mb-1 px-3 py-1.5 rounded-lg bg-primary/10 border border-primary/25 text-xs text-primary flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-primary animate-ping shrink-0" />
-                    <span className="truncate font-medium">{liveStepLabel}</span>
-                  </div>
-                )}
 
                 {/* Chat Input Area */}
                 <div className="p-4 border-t border-white/10 bg-surface/50 backdrop-blur-md z-10 flex flex-col gap-2">

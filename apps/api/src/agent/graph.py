@@ -57,7 +57,7 @@ async def parse_input(state: AgentState) -> dict[str, Any]:
         {"role": "user", "content": state["original_prompt"]},
     ]
 
-    response = await chat_completion(messages=messages)
+    response = await chat_completion(messages=messages, prefer_high_capacity=True)
     content = response.choices[0].message.content
 
     try:
@@ -175,7 +175,7 @@ async def plan_task(state: AgentState) -> dict[str, Any]:
         {"role": "user", "content": final_content},
     ]
 
-    response = await chat_completion(messages=messages)
+    response = await chat_completion(messages=messages, prefer_high_capacity=True)
     content = response.choices[0].message.content
 
     try:
@@ -266,7 +266,7 @@ async def _llm_construct_tool_args(
         },
     ]
 
-    response = await chat_completion(messages=messages)
+    response = await chat_completion(messages=messages, prefer_high_capacity=True)
     content = response.choices[0].message.content.strip()
 
     # Strip markdown code fences if present
@@ -313,7 +313,7 @@ async def execute_step(state: AgentState) -> dict[str, Any]:
             {"role": "system", "content": EXECUTOR_SYSTEM_PROMPT},
             {"role": "user", "content": exec_content},
         ]
-        response = await chat_completion(messages=messages)
+        response = await chat_completion(messages=messages, prefer_high_capacity=True)
         result = StepResult(
             step_number=current_step["step_number"],
             tool_name="reasoning",
@@ -601,7 +601,7 @@ async def replan(state: AgentState) -> dict[str, Any]:
         },
     ]
 
-    response = await chat_completion(messages=messages)
+    response = await chat_completion(messages=messages, prefer_high_capacity=True)
     content = response.choices[0].message.content
 
     try:
