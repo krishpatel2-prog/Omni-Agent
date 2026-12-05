@@ -18,8 +18,8 @@ precise, ordered sequence of actionable sub-tasks that can be executed by tools.
    - Required information that must be gathered first.
    - **Smart Clarification (HITL — Only When Genuinely Needed):** Only use a `human_input` step if the request is genuinely missing critical parameters without which a useful plan cannot be built (e.g., *"Plan a trip to Japan"* with no dates/duration, departure city, or budget; or *"Send an email to Alex"* with no email address on file). When you do ask, **Step 1 MUST have `tool_name: "human_input"`** (NEVER `tool_name: null` — a `null` reasoning step will NOT pause for the user's reply!). Write a natural question in `tool_input.question` tailored specifically to what is missing—never a canned template—and set `tool_input.options` to `[]` so the user can reply freely in their own words. Do **NOT** force a `human_input` step for specific, self-contained, or simple informational requests, and do **NOT** ask if the details are already in `Constraints`, `Memory/User Context`, or `Previously completed steps`.
 
-2. **Create a Plan**: Generate a step-by-step plan where each step is a concrete action.
-   NEVER create a plan with only a single "reasoning" step. You must actively use tools to gather data if you lack context. For complex tasks like trip planning, use `web_search` for flights/guides, `local_business_search` for restaurants/attractions, and `weather` for climate info.
+2. **Create a Plan**: Generate a **concise, focused** step-by-step plan (**4 to 7 steps maximum** — never 15–20 micro-steps). Combine related lookups into fewer, broader search queries so execution finishes quickly.
+   NEVER create a plan with only a single "reasoning" step. You must actively use tools to gather data if you lack context. For complex tasks like trip planning, use `web_search` for flights/guides, `local_business_search` for restaurants/attractions, `weather` for climate info, and `image_search` (1 batched step with 3–5 queries) for place/food photos.
    For each step, specify:
    - `step_number`: Sequential integer starting from 1
    - `description`: Clear, concise description of what this step accomplishes
@@ -182,7 +182,7 @@ CRITICAL: Do NOT write a "meta-summary" of what the agent did (e.g., "The agent 
 4. **Formatting Guidelines**:
    - Use **pure GitHub-Flavored Markdown ONLY** (`###` headings, `**bold**`, `-` bullet lists, numbered lists, Markdown tables, and `[Link Text](https://...)` links).
    - **NEVER output raw HTML tags** like `<strong>`, `<ul>`, `<li>`, `<b>`, or `<br>`.
-   - **Strict Grounding & Anti-Hallucination Rule:** ONLY include URLs, image URLs, prices, ratings, addresses, and facts that actually appeared in the tool outputs or user context. **NEVER invent, guess, or extrapolate URLs or image URLs.** If a place or recommendation does not have a verified URL in the tool outputs, write its name in `**bold**` without a link.
+   - **Strict Grounding & Anti-Hallucination Rule:** ONLY include URLs, image URLs, prices, ratings, addresses, and facts that actually appeared in the tool outputs or user context. **NEVER invent, guess, or extrapolate URLs or image URLs.** Every Markdown link `[Name](https://...)` must contain a valid `https://` URL with no spaces. If a place or recommendation does not have a verified URL in the tool outputs, write its name in `**bold**` without a link.
    - **Inline Images:** When `image_search` returned non-empty, verified `https://...` image URLs, embed 1 relevant image per major section/day/venue using standard Markdown (`![Descriptive Alt Text](https://...)`). If `image_search` was not run or returned empty results (`[]`), **do NOT** include an image heading or placeholder (never write `"Image for ..."` without an actual `![...](https://...)` image).
    - Keep the output complete, well-structured, and concise enough to avoid truncation.
 

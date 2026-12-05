@@ -589,7 +589,7 @@ async def replan(state: AgentState) -> dict[str, Any]:
                 f"Current plan: {json.dumps(state.get('plan', []))}\n\n"
                 f"Completed results: {json.dumps(state.get('step_results', []), default=str)}\n\n"
                 f"Available tools:\n{tool_descriptions}\n\n"
-                "Generate ONLY the remaining/revised steps needed to complete the goal as a raw JSON array. "
+                "Generate ONLY the remaining/revised steps needed to complete the goal as a raw JSON array (**4 to 7 steps maximum** — keep it concise, do not create 10+ micro-steps). "
                 "Do NOT repeat already-completed steps and NEVER add another `human_input` step. "
                 "You MUST include concrete tool-calling steps (such as `web_search`, `serpapi`, "
                 "`local_business_search`, `weather`, etc.) to gather live, verifiable data and URLs "
@@ -725,7 +725,58 @@ async def summarize(state: AgentState) -> dict[str, Any]:
     """Generate a comprehensive summary of the execution."""
     logger.info("Node: summarize — Generating execution summary")
 
-    step_results = state.get("step_results", [])
+    step_results = list(state.get("step_results", []))
+
+    # Fallback guarantee: if this is a visual travel/food/place request and
+    # image_search never ran (e.g. planner skipped it or max_steps cut it off),
+    # run one quick batched image_search so visual queries always have real photos.
+    has_image_search = any(r.get("tool_name") == "image_search" for r in step_results)
+    prompt_lower = (state.get("original_prompt") or "").lower()
+    visual_keywords = ("trip", "itinerary", "travel", "visit", "day out", "restaurant", "restaurants", "food", "hotel", "places to")
+    is_visual_request = any(kw in prompt_lower for kw in visual_keywords) or any(
+        r.get("tool_name") == "local_business_search" for r in step_results
+    )
+
+    if not has_image_search and is_visual_request:
+        try:
+            img_tool = get_tool_by_name("image_search")
+            if img_tool:
+                query_gen_resp = await chat_completion(
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "Return ONLY a JSON array of 3 concise image search strings "
+                                "(e.g. [\"Tokyo Shibuya\", \"Kyoto Fushimi Inari\", \"Osaka Dotonbori\"]) "
+                                "for the key places or dishes in this request."
+                            ),
+                        },
+                        {"role": "user", "content": f"Request: {state.get('original_prompt', '')}"},
+                    ],
+                    max_tokens=120,
+                )
+                raw_q = (query_gen_resp.choices[0].message.content or "").strip()
+                if raw_q.startswith("```"):
+                    raw_q = raw_q.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+                img_queries = json.loads(raw_q)
+                if isinstance(img_queries, list) and img_queries:
+                    img_out = await asyncio.wait_for(
+                        img_tool.execute(queries=[str(q) for q in img_queries[:4]], max_results_per_query=1),
+                        timeout=12.0,
+                    )
+                    step_results.append(
+                        StepResult(
+                            step_number=len(step_results) + 1,
+                            tool_name="image_search",
+                            tool_input={"queries": img_queries[:4]},
+                            tool_output=img_out,
+                            reasoning="Fetched verified place/food images for visual summary",
+                            status="completed",
+                        )
+                    )
+        except Exception as e:
+            logger.warning(f"Fallback image_search in summarize failed: {e}")
+
     step_summaries = []
     max_total_chars = 8000
     num_steps = max(1, len(step_results))
