@@ -69,7 +69,10 @@ class WebSearchTool(BaseTool):
 
         # ── Fallback: DuckDuckGo Text Search ───────────────────────────
         try:
-            results = await asyncio.to_thread(self._ddgs_search, query, max_results)
+            results = await asyncio.wait_for(
+                asyncio.to_thread(self._ddgs_search, query, max_results),
+                timeout=10.0,
+            )
             return [
                 {
                     "title": r.get("title", ""),

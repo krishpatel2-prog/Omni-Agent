@@ -130,15 +130,16 @@ def get_llm_router() -> Router:
     _router = Router(
         model_list=all_possible_models,
         fallbacks=fallbacks,
-        num_retries=2,
-        timeout=30.0,
+        num_retries=1,
+        timeout=20.0,
         retry_after=0,
     )
     return _router
 
-async def chat_completion(messages: list, tools: list = None, **kwargs):
+async def chat_completion(messages: list, tools: list = None, prefer_high_capacity: bool = False, **kwargs):
     router = get_llm_router()
-    primary_model_name = router.model_list[0]["model_name"] if router.model_list else "groq-llama3-70b"
+    available_names = [m["model_name"] for m in router.model_list]
+    primary_model_name = available_names[0] if available_names else "groq-llama3-70b"
 
     # Check if there is vision content
     is_vision = False
@@ -155,6 +156,9 @@ async def chat_completion(messages: list, tools: list = None, **kwargs):
             (m["model_name"] for m in router.model_list if m["model_name"] in vision_capable),
             "groq-qwen-vision"
         )
+    elif prefer_high_capacity and "gemini-flash" in available_names:
+        # Use 1M TPM Gemini Flash for large synthesis/summarization to avoid 6k TPM rate limits
+        target_model = "gemini-flash"
     else:
         target_model = primary_model_name
 

@@ -12,10 +12,19 @@ class GmailService:
         self.settings = get_settings()
 
     async def get_access_token(self) -> str:
-        # Load from environment variables, fallback to settings
+        # Load client credentials from environment/settings
         client_id = os.environ.get("GMAIL_CLIENT_ID") or getattr(self.settings, "GMAIL_CLIENT_ID", "")
         client_secret = os.environ.get("GMAIL_CLIENT_SECRET") or getattr(self.settings, "GMAIL_CLIENT_SECRET", "")
-        refresh_token = os.environ.get("GMAIL_REFRESH_TOKEN") or getattr(self.settings, "GMAIL_REFRESH_TOKEN", "")
+
+        # Prefer the user-connected Google OAuth account from Supabase if present
+        from src.api.integrations import get_stored_google_oauth
+
+        stored = await get_stored_google_oauth()
+        refresh_token = (
+            (stored.get("refresh_token") if stored else "")
+            or os.environ.get("GMAIL_REFRESH_TOKEN")
+            or getattr(self.settings, "GMAIL_REFRESH_TOKEN", "")
+        )
 
         if not client_id or not client_secret or not refresh_token:
             logger.error("Missing Google OAuth credentials.")

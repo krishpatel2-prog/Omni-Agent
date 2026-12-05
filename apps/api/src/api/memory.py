@@ -29,7 +29,7 @@ async def get_preferences():
                 "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
                 "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
             }
-            resp = await client.get(f"{settings.SUPABASE_URL}/rest/v1/user_preferences?order=learned_at.desc", headers=headers)
+            resp = await client.get(f"{settings.SUPABASE_URL}/rest/v1/user_preferences?category=neq.integration&order=learned_at.desc", headers=headers)
             if resp.status_code == 200:
                 return resp.json()
             return []

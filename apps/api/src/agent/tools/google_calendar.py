@@ -27,17 +27,35 @@ class GoogleCalendarTool(BaseTool):
     requires_approval = True
 
     async def execute(self, events: list[dict]) -> dict:
-        # Make token path resolution absolute based on this file's location
-        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-        token_path = os.path.join(base_dir, "token.json")
-        
-        if not os.path.exists(token_path):
-            raise FileNotFoundError(
-                f"Google Calendar token.json not found at {token_path}. Please run the `python -m src.scripts.auth_google` script to authorize the agent."
+        from src.api.integrations import get_stored_google_oauth
+        from src.config import get_settings
+
+        settings = get_settings()
+        stored = await get_stored_google_oauth()
+
+        creds = None
+        if stored and stored.get("refresh_token") and settings.GMAIL_CLIENT_ID and settings.GMAIL_CLIENT_SECRET:
+            creds = Credentials(
+                token=None,
+                refresh_token=stored["refresh_token"],
+                token_uri="https://oauth2.googleapis.com/token",
+                client_id=settings.GMAIL_CLIENT_ID,
+                client_secret=settings.GMAIL_CLIENT_SECRET,
+                scopes=["https://www.googleapis.com/auth/calendar.events"],
+            )
+        else:
+            # Fallback to local token.json file if no OAuth account is connected in UI
+            base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+            token_path = os.path.join(base_dir, "token.json")
+            if not os.path.exists(token_path):
+                raise FileNotFoundError(
+                    "No Google account is connected for Calendar. Please connect your Google account in the Agents tab."
+                )
+            creds = Credentials.from_authorized_user_file(
+                token_path, ["https://www.googleapis.com/auth/calendar.events"]
             )
 
         try:
-            creds = Credentials.from_authorized_user_file(token_path, ['https://www.googleapis.com/auth/calendar.events'])
             service = build('calendar', 'v3', credentials=creds)
 
             created_links = []

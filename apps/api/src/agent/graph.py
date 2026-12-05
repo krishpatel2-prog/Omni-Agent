@@ -12,6 +12,7 @@ Graph Topology:
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 import json
 import logging
@@ -92,9 +93,9 @@ async def load_memory(state: AgentState) -> dict[str, Any]:
             }
             user_id = "00000000-0000-0000-0000-000000000000"
             
-            # Fetch preferences
+            # Fetch preferences (exclude internal integration credentials)
             resp_pref = await client.get(
-                f"{settings.SUPABASE_URL}/rest/v1/user_preferences?user_id=eq.{user_id}",
+                f"{settings.SUPABASE_URL}/rest/v1/user_preferences?user_id=eq.{user_id}&category=neq.integration",
                 headers=headers
             )
             if resp_pref.status_code == 200:
@@ -342,9 +343,11 @@ async def execute_step(state: AgentState) -> dict[str, Any]:
                 raw_input = json.loads(raw_input)
             except (json.JSONDecodeError, ValueError):
                 raw_input = {}
+        if not isinstance(raw_input, dict):
+            raw_input = {}
 
-        question = raw_input.get("question", "") if isinstance(raw_input, dict) else ""
-        options = raw_input.get("options") if isinstance(raw_input, dict) else None
+        question = raw_input.get("question", "")
+        options = raw_input.get("options")
 
         if tool_name == "send_email":
             recipient = raw_input.get("recipient", "Unknown")
@@ -352,10 +355,36 @@ async def execute_step(state: AgentState) -> dict[str, Any]:
             body = raw_input.get("body", "")
             question = f"Email Draft Preview:\nTo: {recipient}\nSubject: {subject}\n\n{body}"
             options = ["Approve & Send", "Reject"]
+        elif tool_name == "human_input":
+            # If planner left question empty or wrote a third-person meta-instruction,
+            # synthesize a direct, user-facing question + helpful quick-select options.
+            q_lower = question.strip().lower()
+            is_meta = q_lower.startswith(("ask the user", "ask user", "collect ", "prompt the user"))
+            if not question or is_meta:
+                try:
+                    constructed = await _llm_construct_tool_args(
+                        tool=tool,
+                        step_description=(
+                            f"Write a friendly, concise second-person question to ask the user: "
+                            f"{current_step['description']}. Set 'options' to [] (empty list) "
+                            f"so the user can reply naturally in their own words."
+                        ),
+                        previous_results=state.get("step_results", []),
+                        original_prompt=state.get("original_prompt", ""),
+                    )
+                    question = constructed.get("question") or question
+                except Exception as e:
+                    logger.warning(f"Failed to synthesize human_input question: {e}")
 
-        # Fall back to step description if no explicit question was provided
-        if not question:
-            question = f"I need your input to proceed: {current_step['description']}"
+            if not question:
+                question = f"Could you share a few more details so I can tailor this for you? ({current_step['description']})"
+            # Clarification questions should be answered in free text, not single-word buttons
+            options = []
+        else:
+            if not question:
+                question = f"I need your approval to proceed: {current_step['description']}"
+            if options is None:
+                options = ["Approve", "Reject"]
 
         return {
             "status": "waiting_approval",
@@ -366,7 +395,7 @@ async def execute_step(state: AgentState) -> dict[str, Any]:
                 "tool_input": raw_input,
                 "question": question,
                 "reason": question,
-                "options": options or ["approve", "reject", "edit"],
+                "options": options,
             },
             # Append the question as an assistant message so chat UI can display it
             "messages": [{"role": "assistant", "content": question}],
@@ -442,9 +471,15 @@ async def execute_step(state: AgentState) -> dict[str, Any]:
         else:
             # Only pass _execution_id to tools that accept it (e.g. send_email)
             if tool.name == "send_email":
-                tool_output = await tool.execute(**validated_input, _execution_id=state.get("execution_id"))
+                tool_output = await asyncio.wait_for(
+                    tool.execute(**validated_input, _execution_id=state.get("execution_id")),
+                    timeout=20.0,
+                )
             else:
-                tool_output = await tool.execute(**validated_input)
+                tool_output = await asyncio.wait_for(
+                    tool.execute(**validated_input),
+                    timeout=20.0,
+                )
 
         result = StepResult(
             step_number=current_step["step_number"],
@@ -533,21 +568,35 @@ async def evaluate_progress(state: AgentState) -> dict[str, Any]:
 
 
 async def replan(state: AgentState) -> dict[str, Any]:
-    """Modify the plan when a step fails or produces unexpected results."""
+    """Modify the plan when a step fails, returns insufficient data, or user provides clarification."""
     logger.info("Node: replan — Adjusting execution plan")
+
+    tools = get_all_tools()
+    tool_descriptions = "\n".join(
+        f"- **{t.name}**: {t.description}" for t in tools
+    )
 
     current_date_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     system_prompt_with_date = f"{REPLANNER_SYSTEM_PROMPT}\n\n**CRITICAL CONTEXT**: The current real-world date and time is {current_date_str}. Use this for any relative time calculations."
-    
+
     messages = [
         {"role": "system", "content": system_prompt_with_date},
         {
             "role": "user",
             "content": (
                 f"Original goal: {state['original_prompt']}\n\n"
+                f"Constraints & User Clarifications: {json.dumps(state.get('constraints', {}))}\n\n"
                 f"Current plan: {json.dumps(state.get('plan', []))}\n\n"
-                f"Completed results: {json.dumps(state.get('step_results', []))}\n\n"
-                f"The plan needs adjustment. Generate a revised plan as a JSON array."
+                f"Completed results: {json.dumps(state.get('step_results', []), default=str)}\n\n"
+                f"Available tools:\n{tool_descriptions}\n\n"
+                "Generate ONLY the remaining/revised steps needed to complete the goal as a raw JSON array. "
+                "Do NOT repeat already-completed steps and NEVER add another `human_input` step. "
+                "You MUST include concrete tool-calling steps (such as `web_search`, `serpapi`, "
+                "`local_business_search`, `weather`, etc.) to gather live, verifiable data and URLs "
+                "before the final summary — NEVER return an empty plan or only `tool_name: null` steps. "
+                "ALWAYS include an `image_search` step when the revised plan is a trip/day-out itinerary, "
+                "travel plan, destination guide, landmarks/museums, hotels, or restaurant/food recommendations; "
+                "skip `image_search` for non-visual tasks (emails, calendar, pure weather/news, coding, Q&A)."
             ),
         },
     ]
@@ -580,7 +629,7 @@ async def replan(state: AgentState) -> dict[str, Any]:
     return {
         "plan": new_plan,
         "current_step_index": 0,
-        "status": "planning",
+        "status": "executing",
         "retry_count": 0,
     }
 
@@ -597,7 +646,8 @@ async def wait_for_human(state: AgentState) -> dict[str, Any]:
 
     logger.info("Node: wait_for_human — Pausing for human input")
 
-    approval_request = state.get("approval_request", {})
+    approval_request = state.get("approval_request") or {}
+    tool_name = approval_request.get("tool_name", "")
 
     # interrupt() pauses the graph here. When resumed via
     # Command(resume={"response": "user's answer"}), it returns that value.
@@ -612,8 +662,55 @@ async def wait_for_human(state: AgentState) -> dict[str, Any]:
     elif isinstance(user_response, str):
         response_text = user_response
 
-    # Check if the user approved
-    is_approved = "reject" not in response_text.lower() and "no" not in response_text.lower()
+    cleaned = response_text.strip().lower()
+
+    # Clarification via human_input: store answer in constraints and replan remaining steps
+    if tool_name == "human_input":
+        updated_constraints = dict(state.get("constraints") or {})
+        updated_constraints["user_clarification"] = response_text
+
+        idx = state.get("current_step_index", 0)
+        plan = list(state.get("plan", []))
+        step_num = idx + 1
+        if 0 <= idx < len(plan):
+            plan[idx]["status"] = "completed"
+            plan[idx]["result"] = {"response": response_text}
+            step_num = plan[idx].get("step_number", idx + 1)
+
+        clarification_result = StepResult(
+            step_number=step_num,
+            tool_name="human_input",
+            tool_input=approval_request.get("tool_input") or {},
+            tool_output={"response": response_text},
+            reasoning="Collected user clarification",
+            error=None,
+            retry_count=0,
+            tokens_used=0,
+            latency_ms=0,
+            status="completed",
+        )
+
+        return {
+            "status": "replanning",
+            "constraints": updated_constraints,
+            "plan": plan,
+            "step_results": [clarification_result],
+            "current_step_index": idx + 1,
+            "requires_approval": False,
+            "approval_request": None,
+            "approval_granted": False,
+            "messages": [{"role": "user", "content": response_text}],
+        }
+
+    # Action-approval tools (e.g. send_email): check for explicit rejection
+    rejection_phrases = ("reject", "cancel", "deny", "don't send", "do not send")
+    is_rejected = (
+        cleaned in {"no", "n", "reject", "cancel", "deny"}
+        or cleaned.startswith("no,")
+        or cleaned.startswith("no ")
+        or any(phrase in cleaned for phrase in rejection_phrases)
+    )
+    is_approved = not is_rejected
 
     return {
         "status": "evaluating" if is_approved else "replanning",
@@ -628,12 +725,35 @@ async def summarize(state: AgentState) -> dict[str, Any]:
     """Generate a comprehensive summary of the execution."""
     logger.info("Node: summarize — Generating execution summary")
 
+    step_results = state.get("step_results", [])
     step_summaries = []
-    for r in state.get("step_results", []):
-        output_preview = str(r.get("tool_output", ""))[:200]
+    max_total_chars = 8000
+    num_steps = max(1, len(step_results))
+    per_step_limit = max(600, min(1500, max_total_chars // num_steps))
+
+    for r in step_results:
+        tool_name = r.get("tool_name", "unknown")
+        raw_output = r.get("tool_output", "")
+
+        # Format image_search compactly so verified image URLs are never truncated
+        if tool_name == "image_search" and isinstance(raw_output, dict):
+            img_lines = []
+            for q, items in raw_output.items():
+                if isinstance(items, list):
+                    urls = [f"{it.get('url', '')} ({it.get('caption', q)})" for it in items if isinstance(it, dict) and it.get("url")]
+                    if urls:
+                        img_lines.append(f"- {q}: " + " | ".join(urls))
+            output_preview = "\n".join(img_lines) if img_lines else "No reachable images found."
+        else:
+            try:
+                output_str = json.dumps(raw_output, default=str, ensure_ascii=False) if isinstance(raw_output, (dict, list)) else str(raw_output)
+            except Exception:
+                output_str = str(raw_output)
+            output_preview = output_str[:per_step_limit]
+
         step_summaries.append(
-            f"Step {r['step_number']} ({r['tool_name']}): "
-            f"{r.get('reasoning', 'No reasoning')} → {output_preview}"
+            f"Step {r['step_number']} ({tool_name} - {r.get('status', 'completed')}): "
+            f"{r.get('reasoning', 'No reasoning')}\nOutput: {output_preview}"
         )
 
     messages = [
@@ -642,15 +762,19 @@ async def summarize(state: AgentState) -> dict[str, Any]:
             "role": "user",
             "content": (
                 f"Original request: {state['original_prompt']}\n\n"
-                f"Steps executed:\n" + "\n".join(step_summaries) + "\n\n"
-                f"Total steps: {len(state.get('step_results', []))}\n"
-                f"Constraints: {json.dumps(state.get('constraints', {}))}\n\n"
-                "Generate the execution summary."
+                f"Constraints & User Context: {json.dumps(state.get('constraints', {}), default=str)}\n\n"
+                f"Steps executed:\n" + "\n\n".join(step_summaries) + "\n\n"
+                f"Total steps: {len(state.get('step_results', []))}\n\n"
+                "Generate the complete, grounded Markdown response."
             ),
         },
     ]
 
-    response = await chat_completion(messages=messages)
+    response = await chat_completion(
+        messages=messages,
+        max_tokens=2500,
+        prefer_high_capacity=True,
+    )
     summary = response.choices[0].message.content
 
     total_tokens = sum(r.get("tokens_used", 0) for r in state.get("step_results", []))
@@ -666,13 +790,20 @@ async def save_memory(state: AgentState) -> dict[str, Any]:
     """Save learned facts and preferences to long-term memory."""
     logger.info("Node: save_memory — Persisting learned information")
 
-    # Auto-save email contacts from successful send_email steps
-    try:
-        import httpx
-        import uuid as _uuid
-        from src.config import get_settings
-        settings = get_settings()
+    import httpx
+    import uuid as _uuid
+    from src.config import get_settings
 
+    settings = get_settings()
+    dummy_user_id = "00000000-0000-0000-0000-000000000000"
+    headers = {
+        "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
+        "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
+        "Content-Type": "application/json",
+    }
+
+    # 1. Auto-save email contacts from successful send_email steps
+    try:
         for result in state.get("step_results", []):
             if (
                 result.get("tool_name") == "send_email"
@@ -683,27 +814,21 @@ async def save_memory(state: AgentState) -> dict[str, Any]:
                 if not recipient or "@" not in recipient:
                     continue
 
-                # Derive a friendly name from the original prompt
                 prompt_lower = state.get("original_prompt", "").lower()
-                contact_name = recipient.split("@")[0]  # fallback
+                contact_name = recipient.split("@")[0]
                 for marker in ["send email to ", "send an email to ", "email to ", "mail to ", "send to ", "sent email to ", "sent an email to ", "sent mail to "]:
                     if marker in prompt_lower:
                         after = prompt_lower.split(marker, 1)[1]
-                        # Take everything before common delimiters
                         for delim in [" about ", " regarding ", " with email ", " with mail ", " with ", " saying ", " that ", " on "]:
                             if delim in after:
                                 after = after.split(delim, 1)[0]
                                 break
                         name_candidate = after.strip().rstrip(".")
-                        # If the extracted text IS the email address, try to
-                        # extract a name that appears before the email
                         if "@" in name_candidate:
-                            # Pattern: "krish at krish@..." or "krish krish@..."
                             parts = name_candidate.split()
                             name_parts = [p for p in parts if "@" not in p and p != "at"]
                             if name_parts:
                                 contact_name = " ".join(name_parts)
-                            # else fallback stays as recipient.split("@")[0]
                         else:
                             contact_name = name_candidate
                         break
@@ -711,15 +836,9 @@ async def save_memory(state: AgentState) -> dict[str, Any]:
                 fact_text = f"{contact_name}'s email address is {recipient}"
 
                 async with httpx.AsyncClient(timeout=2.0) as client:
-                    headers = {
-                        "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                        "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                        "Content-Type": "application/json",
-                    }
-                    # Check if this contact is already saved
                     check_resp = await client.get(
                         f"{settings.SUPABASE_URL}/rest/v1/memory_facts"
-                        f"?user_id=eq.00000000-0000-0000-0000-000000000000"
+                        f"?user_id=eq.{dummy_user_id}"
                         f"&category=eq.email_contact"
                         f"&fact=ilike.*{recipient}*"
                         f"&select=id",
@@ -731,7 +850,7 @@ async def save_memory(state: AgentState) -> dict[str, Any]:
 
                     payload = {
                         "id": str(_uuid.uuid4()),
-                        "user_id": "00000000-0000-0000-0000-000000000000",
+                        "user_id": dummy_user_id,
                         "fact": fact_text,
                         "category": "email_contact",
                         "confidence": 1.0,
@@ -746,7 +865,103 @@ async def save_memory(state: AgentState) -> dict[str, Any]:
                     else:
                         logger.warning(f"Failed to save email contact: {resp.text}")
     except Exception as e:
-        logger.warning(f"Failed to save memory facts: {e}")
+        logger.warning(f"Failed to save email contact memory: {e}")
+
+    # 2. Auto-extract durable user preferences & personal facts from conversation
+    try:
+        if settings.SUPABASE_URL and settings.SUPABASE_SERVICE_ROLE_KEY:
+            user_prompt = state.get("original_prompt", "")
+            clarification = (state.get("constraints") or {}).get("user_clarification", "")
+            existing_mem = state.get("user_preferences", [])
+
+            existing_pref_keys = {
+                (str(m.get("category", "")).lower(), str(m.get("key", "")).lower(), str(m.get("value", "")).lower())
+                for m in existing_mem
+                if isinstance(m, dict) and "key" in m
+            }
+            existing_facts_lower = {
+                str(m.get("fact", "")).strip().lower()
+                for m in existing_mem
+                if isinstance(m, dict) and "fact" in m
+            }
+
+            extract_messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        "Extract ONLY durable, reusable user preferences and personal facts from the user's messages. "
+                        "Examples of durable preferences: diet (vegetarian, vegan), travel style (luxury, budget), "
+                        "interests (museums, street food, shopping), home/departure city. "
+                        "DO NOT extract one-off dates, temporary single-trip budgets, or general world facts. "
+                        "Return ONLY valid JSON with keys: "
+                        "'preferences' (list of {category, key, value}) and "
+                        "'facts' (list of {fact, category}). Return empty lists if nothing durable was stated."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"User prompt: {user_prompt}\n"
+                        f"User clarification: {clarification}\n"
+                        f"Already stored memory: {json.dumps(existing_mem, default=str)[:1500]}"
+                    ),
+                },
+            ]
+
+            resp = await chat_completion(messages=extract_messages, max_tokens=300)
+            raw = (resp.choices[0].message.content or "").strip()
+            if raw.startswith("```"):
+                raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+            extracted = json.loads(raw)
+
+            prefs = extracted.get("preferences", []) if isinstance(extracted, dict) else []
+            facts = extracted.get("facts", []) if isinstance(extracted, dict) else []
+
+            if prefs or facts:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    for p in prefs[:5]:
+                        if not isinstance(p, dict):
+                            continue
+                        cat = str(p.get("category", "general")).strip()
+                        key = str(p.get("key", "")).strip()
+                        val = str(p.get("value", "")).strip()
+                        if not key or not val:
+                            continue
+                        if (cat.lower(), key.lower(), val.lower()) in existing_pref_keys:
+                            continue
+                        await client.post(
+                            f"{settings.SUPABASE_URL}/rest/v1/user_preferences",
+                            headers={**headers, "Prefer": "resolution=merge-duplicates"},
+                            json={
+                                "id": str(_uuid.uuid4()),
+                                "user_id": dummy_user_id,
+                                "category": cat,
+                                "key": key,
+                                "value": val,
+                                "confidence": 0.9,
+                            },
+                        )
+
+                    for f in facts[:5]:
+                        if not isinstance(f, dict):
+                            continue
+                        fact_str = str(f.get("fact", "")).strip()
+                        cat = str(f.get("category", "personal")).strip()
+                        if not fact_str or fact_str.lower() in existing_facts_lower:
+                            continue
+                        await client.post(
+                            f"{settings.SUPABASE_URL}/rest/v1/memory_facts",
+                            headers=headers,
+                            json={
+                                "id": str(_uuid.uuid4()),
+                                "user_id": dummy_user_id,
+                                "fact": fact_str,
+                                "category": cat,
+                                "confidence": 0.9,
+                            },
+                        )
+    except Exception as e:
+        logger.warning(f"Failed to auto-extract durable memory: {e}")
 
     return {"status": "completed"}
 
@@ -829,8 +1044,8 @@ def build_agent_graph() -> StateGraph:
     # Conditional routing after evaluation
     graph.add_conditional_edges("evaluate_progress", route_after_evaluation)
 
-    # After replanning, go back to plan_task
-    graph.add_edge("replan", "plan_task")
+    # After replanning, execute the revised plan (or summarize if empty)
+    graph.add_conditional_edges("replan", route_after_plan)
 
     # After human approval, route accordingly
     graph.add_conditional_edges("wait_for_human", route_after_approval)

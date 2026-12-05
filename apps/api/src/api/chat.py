@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from typing import AsyncGenerator, Any
@@ -38,56 +39,84 @@ async def safe_db_insert(coro):
 async def _stream_graph(graph_input: Any, config: dict, thread_id: str) -> AsyncGenerator[str, None]:
     """
     Shared SSE streaming helper that runs the agent graph and yields events.
-    After astream finishes, checks if the graph paused at an interrupt
-    (waiting for human input) vs. truly completed.
+    Emits periodic SSE keep-alive comments so reverse proxies (e.g. Render)
+    do not close idle connections during long-running LLM or tool calls.
     """
-    async for output in agent_graph.astream(graph_input, config=config):
-        if not isinstance(output, dict):
-            # LangGraph can yield non-dict values (e.g. tuples) when resuming
-            # from an interrupt — safely skip these.
-            continue
-        for node_name, node_state in output.items():
-            # Ensure node_state is a dict before attempting .get() calls
-            if not isinstance(node_state, dict):
-                node_state = {"raw": str(node_state)}
-            event_data = {
-                "type": "node_update",
-                "node": node_name,
-                "data": node_state,
-            }
-            payload = json.dumps(event_data, default=str)
-            yield f"data: {payload}\n\n"
-            
-            # Log the step to Supabase if step_results exist and node_state is a dict
-            if isinstance(node_state, dict):
-                step_results = node_state.get("step_results", [])
-                if step_results:
-                    latest_step = step_results[-1]
+    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+    async def _produce() -> None:
+        try:
+            async for output in agent_graph.astream(graph_input, config=config):
+                await queue.put(("item", output))
+            await queue.put(("done", None))
+        except Exception as exc:
+            await queue.put(("error", exc))
+
+    producer_task = asyncio.create_task(_produce())
+
+    try:
+        while True:
+            try:
+                kind, payload_obj = await asyncio.wait_for(queue.get(), timeout=15.0)
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+
+            if kind == "done":
+                break
+            if kind == "error":
+                raise payload_obj
+
+            output = payload_obj
+            if not isinstance(output, dict):
+                # LangGraph can yield non-dict values (e.g. tuples) when resuming
+                # from an interrupt — safely skip these.
+                continue
+            for node_name, node_state in output.items():
+                # Ensure node_state is a dict before attempting .get() calls
+                if not isinstance(node_state, dict):
+                    node_state = {"raw": str(node_state)}
+                event_data = {
+                    "type": "node_update",
+                    "node": node_name,
+                    "data": node_state,
+                }
+                payload = json.dumps(event_data, default=str)
+                yield f"data: {payload}\n\n"
                 
-                    async def insert_step(step, exec_id):
-                        settings = get_settings()
-                        async with httpx.AsyncClient(timeout=2.0) as client:
-                            headers = {
-                                "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                                "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                                "Content-Type": "application/json"
-                            }
-                            payload = {
-                                "id": str(uuid.uuid4()),
-                                "execution_id": exec_id,
-                                "step_number": step.get("step_number"),
-                                "step_type": step.get("step_type", "tool_call"),
-                                "status": step.get("status", "completed"),
-                                "tool_name": step.get("tool_name"),
-                                "tool_input": step.get("tool_input"),
-                                "tool_output": step.get("tool_output"),
-                                "reasoning": step.get("reasoning", step.get("description")),
-                                "error_message": step.get("error_message")
-                            }
-                            resp = await client.post(f"{settings.SUPABASE_URL}/rest/v1/execution_steps", headers=headers, json=payload)
-                            resp.raise_for_status()
+                # Log the step to Supabase if step_results exist and node_state is a dict
+                if isinstance(node_state, dict):
+                    step_results = node_state.get("step_results", [])
+                    if step_results:
+                        latest_step = step_results[-1]
                     
-                    await safe_db_insert(insert_step(latest_step, thread_id))
+                        async def insert_step(step, exec_id):
+                            settings = get_settings()
+                            async with httpx.AsyncClient(timeout=2.0) as client:
+                                headers = {
+                                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
+                                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
+                                    "Content-Type": "application/json"
+                                }
+                                payload = {
+                                    "id": str(uuid.uuid4()),
+                                    "execution_id": exec_id,
+                                    "step_number": step.get("step_number"),
+                                    "step_type": step.get("step_type", "tool_call"),
+                                    "status": step.get("status", "completed"),
+                                    "tool_name": step.get("tool_name"),
+                                    "tool_input": step.get("tool_input"),
+                                    "tool_output": step.get("tool_output"),
+                                    "reasoning": step.get("reasoning", step.get("description")),
+                                    "error_message": step.get("error_message")
+                                }
+                                resp = await client.post(f"{settings.SUPABASE_URL}/rest/v1/execution_steps", headers=headers, json=payload)
+                                resp.raise_for_status()
+                        
+                        await safe_db_insert(insert_step(latest_step, thread_id))
+    finally:
+        if not producer_task.done():
+            producer_task.cancel()
 
     # After streaming ends, check the graph's persisted state to determine
     # if execution paused at an interrupt (human input) or truly completed.
@@ -231,12 +260,20 @@ async def resume_generator(request: ChatResumeRequest) -> AsyncGenerator[str, No
         yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
 
 
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+
 @router.post("/chat")
 async def chat_endpoint(request: ChatRequest):
     """Streaming chat endpoint for the frontend Execution Graph."""
     return StreamingResponse(
         event_generator(request),
         media_type="text/event-stream",
+        headers=SSE_HEADERS,
     )
 
 
@@ -246,4 +283,5 @@ async def chat_respond_endpoint(request: ChatResumeRequest):
     return StreamingResponse(
         resume_generator(request),
         media_type="text/event-stream",
+        headers=SSE_HEADERS,
     )

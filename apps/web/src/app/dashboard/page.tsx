@@ -9,9 +9,25 @@ import { useExecutionStore } from '../../stores/execution-store';
 import ExecutionGraph from '../../components/graph/ExecutionGraph';
 import ExecutionList from '../../components/dashboard/ExecutionList';
 import MemoryManager from '../../components/dashboard/MemoryManager';
+import AgentsPanel from '../../components/dashboard/AgentsPanel';
 
 export default function DashboardPage() {
-  const [activeTab, setActiveTab] = useState<'chat' | 'history' | 'memory'>('chat');
+  const [activeTab, setActiveTab] = useState<'chat' | 'history' | 'agents' | 'memory'>('chat');
+  const [oauthBanner, setOauthBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('tab');
+      const googleStatus = params.get('google');
+      if (tab === 'agents') {
+        setActiveTab('agents');
+      }
+      if (googleStatus) {
+        setOauthBanner(googleStatus);
+      }
+    }
+  }, []);
   const [messages, setMessages] = useState<Message[]>([]);
   const { status, setStatus, setExecutionSteps, threadId, setThreadId } = useExecutionStore();
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -91,6 +107,10 @@ export default function DashboardPage() {
 
   // Shared helper to process SSE stream from either /chat or /chat/respond
   const processSSEStream = async (response: Response) => {
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '');
+      throw new Error(`Server returned ${response.status}${errorText ? `: ${errorText}` : ''}`);
+    }
     if (!response.body) throw new Error('No response body');
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -330,7 +350,14 @@ export default function DashboardPage() {
               <span className="material-symbols-outlined">history</span>
               History
             </button>
-            <button className="flex items-center gap-3 px-4 py-3 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-white/5 transition-all">
+            <button 
+              onClick={() => setActiveTab('agents')}
+              className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-all ${
+                activeTab === 'agents' 
+                  ? 'bg-primary/10 text-primary border-l-4 border-primary font-medium'
+                  : 'text-on-surface-variant hover:text-on-surface hover:bg-white/5'
+              }`}
+            >
               <span className="material-symbols-outlined">smart_toy</span>
               Agents
             </button>
@@ -382,7 +409,13 @@ export default function DashboardPage() {
                   <div className={`w-2 h-2 rounded-full ${status === 'running' ? 'bg-secondary shadow-[0_0_10px_#89ceff] animate-pulse' : 'bg-tertiary shadow-[0_0_10px_#4edea3]'}`}></div>
                 )}
                 <h2 className="font-headline-md text-xl text-on-surface">
-                  {activeTab === 'chat' ? 'Goal Setting' : activeTab === 'history' ? 'Execution History' : 'Neural Storage'}
+                  {activeTab === 'chat'
+                    ? 'Goal Setting'
+                    : activeTab === 'history'
+                    ? 'Execution History'
+                    : activeTab === 'agents'
+                    ? 'Connected Agents & Integrations'
+                    : 'Neural Storage'}
                 </h2>
               </div>
               <button className="text-on-surface-variant hover:text-primary transition-colors">
@@ -434,6 +467,8 @@ export default function DashboardPage() {
                 setThreadId(exec.id);
                 setActiveTab('chat');
               }} />
+            ) : activeTab === 'agents' ? (
+              <AgentsPanel oauthBanner={oauthBanner} />
             ) : (
               <MemoryManager />
             )}

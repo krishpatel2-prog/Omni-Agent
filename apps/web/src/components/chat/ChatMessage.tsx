@@ -91,6 +91,18 @@ export default function ChatMessage({ message, onSelectOption }: { message: Mess
                 <ReactMarkdown 
                   remarkPlugins={[remarkGfm]}
                   rehypePlugins={[rehypeRaw]}
+                  components={{
+                    img: ({ node, ...props }) => (
+                      <img
+                        {...props}
+                        loading="lazy"
+                        className="rounded-xl max-h-64 w-full object-cover my-3 border border-white/10 shadow-md"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    ),
+                  }}
                 >
                   {message.content}
                 </ReactMarkdown>

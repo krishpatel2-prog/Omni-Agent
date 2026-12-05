@@ -50,7 +50,10 @@ class LocalBusinessSearchTool(BaseTool):
         # ── Attempt 1: DuckDuckGo Text Search with location ────────────
         try:
             query = f"{search_term} near {location}"
-            results = await asyncio.to_thread(self._ddgs_text_search, query)
+            results = await asyncio.wait_for(
+                asyncio.to_thread(self._ddgs_text_search, query),
+                timeout=10.0,
+            )
             if results:
                 return self._format_text_results(results, search_term, location)
         except Exception as e:
