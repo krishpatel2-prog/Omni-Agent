@@ -150,11 +150,9 @@ async def test_image_search_tool():
         {"image": "https://images.example.com/busan-beach.jpg", "title": "Haeundae Beach"},
     ]
 
-    mock_head_resp = MagicMock(status_code=200, headers={"content-type": "image/jpeg"})
     with patch("src.agent.tools.image_search.get_settings", return_value=MagicMock(TAVILY_API_KEY="")):
         with patch.object(ImageSearchTool, "_ddgs_images", return_value=mock_ddg_results):
-            with patch("src.agent.tools.image_search.httpx.AsyncClient.head", new_callable=AsyncMock, return_value=mock_head_resp):
-                res = await tool.execute(queries=["Busan Haeundae Beach"], max_results_per_query=2)
+            res = await tool.execute(queries=["Busan Haeundae Beach"], max_results_per_query=2)
 
     assert "Busan Haeundae Beach" in res
     assert len(res["Busan Haeundae Beach"]) == 1

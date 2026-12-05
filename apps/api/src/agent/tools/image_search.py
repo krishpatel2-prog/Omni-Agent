@@ -91,42 +91,6 @@ class ImageSearchTool(BaseTool):
                 output[query] = res
         return output
 
-    async def _filter_reachable(
-        self,
-        candidates: List[Dict[str, str]],
-        max_results: int,
-    ) -> List[Dict[str, str]]:
-        """Verify that candidate image URLs actually return an image/* response."""
-        if not candidates:
-            return []
-
-        async def _check(client: httpx.AsyncClient, item: Dict[str, str]) -> Dict[str, str] | None:
-            url = item["url"]
-            try:
-                resp = await client.head(url, follow_redirects=True)
-                if resp.status_code == 405:
-                    # Some CDNs disallow HEAD; fall back to streaming GET headers only
-                    async with client.stream("GET", url, follow_redirects=True) as get_resp:
-                        ctype = get_resp.headers.get("content-type", "").lower()
-                        if get_resp.status_code < 400 and (ctype.startswith("image/") or ctype == ""):
-                            return item
-                    return None
-                ctype = resp.headers.get("content-type", "").lower()
-                if resp.status_code < 400 and (ctype.startswith("image/") or ctype == ""):
-                    return item
-            except Exception:
-                return None
-            return None
-
-        async with httpx.AsyncClient(
-            timeout=2.5,
-            headers={"User-Agent": "Mozilla/5.0"},
-        ) as client:
-            checked = await asyncio.gather(*[_check(client, c) for c in candidates])
-
-        verified = [c for c in checked if c is not None]
-        return verified[:max_results]
-
     async def _search_single(
         self,
         query: str,
@@ -163,21 +127,24 @@ class ImageSearchTool(BaseTool):
                             desc = query
                         if _is_clean_image_url(url):
                             parsed.append({"url": url, "caption": desc})
-                    verified = await self._filter_reachable(parsed[: max_results * 3], max_results)
-                    if verified:
-                        return verified
+                        if len(parsed) >= max_results:
+                            break
+                    if parsed:
+                        return parsed
             except Exception as e:
                 logger.warning(f"Tavily image search failed for '{query}', falling back to DDG: {e}")
 
         # Fallback: DuckDuckGo Images
-        raw_images = await asyncio.to_thread(self._ddgs_images, query, max_results * 4)
+        raw_images = await asyncio.to_thread(self._ddgs_images, query, max_results * 3)
         parsed_ddg: List[Dict[str, str]] = []
         for item in raw_images:
             url = item.get("image", "")
             title = item.get("title") or query
             if _is_clean_image_url(url):
                 parsed_ddg.append({"url": url, "caption": title})
-        return await self._filter_reachable(parsed_ddg[: max_results * 4], max_results)
+            if len(parsed_ddg) >= max_results:
+                break
+        return parsed_ddg
 
     @staticmethod
     def _ddgs_images(query: str, max_results: int = 6) -> List[Dict[str, Any]]:
